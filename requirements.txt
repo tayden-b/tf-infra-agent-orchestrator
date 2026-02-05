@@ -1,0 +1,24 @@
+# tf-infra-agent-orchestrator dependencies
+# Python >=3.10, <3.14 required (CrewAI constraint)
+
+# Core Agent Framework
+crewai>=0.80.0
+crewai-tools[mcp]>=0.14.0
+
+# LLM routing is handled internally by CrewAI via LiteLLM —
+# no explicit langchain-anthropic or langchain-openai needed.
+
+# MCP Protocol
+mcp>=1.0.0
+
+# Configuration
+python-dotenv>=1.0.0
+pydantic>=2.0.0
+pyyaml>=6.0.0
+
+# CLI/Terminal UI
+rich>=13.0.0
+
+# Testing (optional, for development)
+pytest>=8.0.0
+pytest-mock>=3.12.0

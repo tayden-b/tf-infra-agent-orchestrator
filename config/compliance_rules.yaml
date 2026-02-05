@@ -1,0 +1,76 @@
+# Compliance rules for the Infrastructure Security Validator agent.
+#
+# This file is the single source of truth for security policy.  It is loaded
+# at startup by config/settings.py and injected into the validator's backstory
+# at runtime, so policy changes only require editing this file.
+
+# Tags that every resource must carry.
+required_tags:
+  - Environment
+  - ManagedBy
+  - Purpose
+
+# Each check has:
+#   name        – short label shown in the validator's output
+#   severity    – one of CRITICAL | HIGH | MEDIUM | LOW
+#   description – explanation included in the validator's backstory
+#   Extra keys (applies_to, blocked_ports) are metadata the validator
+#   can reference when describing a finding.
+security_checks:
+  - name: No hardcoded credentials
+    severity: CRITICAL
+    description: >
+      Secrets, API keys, passwords, and tokens must never appear as literal
+      values in Terraform code.  Use variables or external secret managers.
+
+  - name: Encryption at rest
+    severity: HIGH
+    applies_to: [S3, RDS, EBS]
+    description: >
+      All data-storage resources must have encryption at rest enabled.
+      For S3 use aws_s3_bucket_server_side_encryption_configuration;
+      for RDS set storage_encrypted = true;
+      for EBS set encrypted = true.
+
+  - name: No unjustified public access
+    severity: HIGH
+    description: >
+      Resources must not be publicly accessible unless there is an explicit
+      business justification documented in a comment in the code.
+
+  - name: Least-privilege security groups
+    severity: HIGH
+    description: >
+      Security group ingress rules must allow only the minimum traffic
+      required.  Avoid broad CIDR ranges where a specific IP or range
+      can be used instead.
+
+  - name: No open ingress on sensitive ports
+    severity: CRITICAL
+    blocked_ports: [22, 3389, 3306, 5432]
+    description: >
+      The listed ports must never allow 0.0.0.0/0 (or ::/0) ingress.
+      22 = SSH, 3389 = RDP, 3306 = MySQL, 5432 = PostgreSQL.
+      Private CIDRs (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) on these
+      ports are fine — only flag when the source is literally 0.0.0.0/0
+      or ::/0.  Example: port 22 with cidr_blocks = ["10.0.1.0/24"] is
+      acceptable; port 22 with cidr_blocks = ["0.0.0.0/0"] is a violation.
+
+  - name: Minimal IAM permissions
+    severity: HIGH
+    description: >
+      IAM policies must avoid wildcard actions (Action: "*") or wildcard
+      resources (Resource: "*") wherever a narrower scope is possible.
+
+# Severity levels and what they mean.  The validator uses these in its output.
+severity_levels:
+  CRITICAL: Security vulnerabilities or credential exposure
+  HIGH: Compliance violations or unauthorized public access
+  MEDIUM: Best-practice violations
+  LOW: Style or naming issues
+
+# The validator REJECTs the configuration if any finding reaches one of
+# these levels.  Everything below is approved with warnings.
+rejection_threshold:
+  - CRITICAL
+  - HIGH
