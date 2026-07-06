@@ -16,8 +16,6 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Next up
 
-- [ ] CI: run the existing `tests/test_crew.py` plus lint on push. The tests
-      exist; nothing runs them automatically.
 - [ ] Validator test matrix: fixture HCL snippets that should pass/fail each
       rule in `config/compliance_rules.yaml` (missing tags, public ingress,
       etc.), asserted in unit tests without any LLM call.
@@ -44,4 +42,5 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
-Nothing yet — file added 2026-07-02.
+- [x] CI: run the existing `tests/test_crew.py` plus ruff lint on push and
+      pull request. (2026-07-06)
