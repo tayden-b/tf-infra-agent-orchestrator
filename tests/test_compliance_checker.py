@@ -15,10 +15,12 @@ os.environ.setdefault("TFE_TOKEN", "test-token-placeholder")
 os.environ.setdefault("HCP_ORG", "test-org-placeholder")
 
 from agents.compliance_checker import (  # noqa: E402
+    check_encryption_at_rest,
     check_hardcoded_credentials,
     check_hcl,
     check_iam_wildcards,
     check_open_sensitive_ports,
+    check_required_tags,
     is_rejected,
 )
 from config.settings import Settings  # noqa: E402
@@ -53,6 +55,19 @@ def _ingress(port, cidr):
       }}
     }}
     """
+
+
+_ALL_TAGS = """
+  tags = {
+    Environment = "prod"
+    ManagedBy   = "terraform"
+    Purpose     = "demo"
+  }
+"""
+
+
+def _resource(rtype, body=""):
+    return f'resource "{rtype}" "r" {{\n{body}\n}}'
 
 
 # ---------------------------------------------------------------------------
@@ -122,23 +137,102 @@ class TestHardcodedCredentials:
 
 
 # ---------------------------------------------------------------------------
+# Required tags
+# ---------------------------------------------------------------------------
+class TestRequiredTags:
+    def test_resource_with_all_tags_passes(self, rules):
+        assert check_required_tags(_resource("aws_instance", _ALL_TAGS), rules) == []
+
+    def test_resource_missing_a_tag_is_flagged(self, rules):
+        body = '  tags = {\n    Environment = "prod"\n    ManagedBy = "tf"\n  }'
+        findings = check_required_tags(_resource("aws_instance", body), rules)
+        assert len(findings) == 1
+        assert findings[0].severity == "MEDIUM"
+
+    def test_resource_with_no_tags_block_is_flagged(self, rules):
+        assert len(check_required_tags(_resource("aws_instance"), rules)) == 1
+
+    def test_only_the_untagged_resource_is_flagged(self, rules):
+        hcl = _resource("aws_instance", _ALL_TAGS) + "\n" + _resource("aws_ebs_volume")
+        assert len(check_required_tags(hcl, rules)) == 1
+
+    def test_missing_tags_alone_does_not_reject(self, rules):
+        findings = check_required_tags(_resource("aws_instance"), rules)
+        assert is_rejected(findings, rules) is False  # MEDIUM is below threshold
+
+
+# ---------------------------------------------------------------------------
+# Encryption at rest (EBS / RDS only)
+# ---------------------------------------------------------------------------
+class TestEncryptionAtRest:
+    def test_encrypted_ebs_passes(self, rules):
+        body = "  encrypted = true" + _ALL_TAGS
+        assert check_encryption_at_rest(_resource("aws_ebs_volume", body), rules) == []
+
+    def test_unencrypted_ebs_is_flagged(self, rules):
+        findings = check_encryption_at_rest(_resource("aws_ebs_volume", "  size = 100"), rules)
+        assert len(findings) == 1
+        assert findings[0].severity == "HIGH"
+
+    def test_encrypted_rds_passes(self, rules):
+        body = "  storage_encrypted = true"
+        assert check_encryption_at_rest(_resource("aws_db_instance", body), rules) == []
+
+    def test_unencrypted_rds_is_flagged(self, rules):
+        assert len(check_encryption_at_rest(_resource("aws_db_instance"), rules)) == 1
+
+    def test_s3_bucket_is_not_this_checks_concern(self, rules):
+        # S3 encryption lives in a separate resource — left to the LLM validator
+        assert check_encryption_at_rest(_resource("aws_s3_bucket"), rules) == []
+
+    def test_non_storage_resource_is_ignored(self, rules):
+        assert check_encryption_at_rest(_resource("aws_instance"), rules) == []
+
+
+# ---------------------------------------------------------------------------
 # Aggregation + rejection threshold
 # ---------------------------------------------------------------------------
 class TestAggregation:
     def test_clean_config_has_no_findings(self, rules):
-        clean = _ingress(22, "10.0.0.0/16") + '\npassword = var.pw\nAction = ["s3:GetObject"]'
+        clean = f"""
+        resource "aws_security_group" "sg" {{
+          ingress {{
+            from_port   = 22
+            to_port     = 22
+            cidr_blocks = ["10.0.0.0/16"]
+          }}
+        {_ALL_TAGS}
+        }}
+        """
         findings = check_hcl(clean, rules)
         assert findings == []
         assert is_rejected(findings, rules) is False
 
-    def test_multiple_violations_all_reported(self, rules):
-        dirty = _ingress(22, "0.0.0.0/0") + '\nAction = "*"\napi_key = "AKIA123"'
+    def test_multiple_violations_across_rules_all_reported(self, rules):
+        dirty = """
+        resource "aws_security_group" "sg" {
+          ingress {
+            from_port   = 22
+            to_port     = 22
+            cidr_blocks = ["0.0.0.0/0"]
+          }
+          api_key = "AKIA123"
+        }
+        resource "aws_iam_policy" "p" {
+          Action = "*"
+        }
+        resource "aws_ebs_volume" "v" {
+          size = 100
+        }
+        """
         findings = check_hcl(dirty, rules)
         names = {f.rule for f in findings}
         assert names == {
             "No open ingress on sensitive ports",
-            "Minimal IAM permissions",
             "No hardcoded credentials",
+            "Minimal IAM permissions",
+            "Required tags",
+            "Encryption at rest",
         }
         assert is_rejected(findings, rules) is True
 
