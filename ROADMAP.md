@@ -17,8 +17,14 @@ which is a much stronger story than "agents that generate HCL."
 ## Next up
 
 - [ ] Validator test matrix: fixture HCL snippets that should pass/fail each
-      rule in `config/compliance_rules.yaml` (missing tags, public ingress,
-      etc.), asserted in unit tests without any LLM call.
+      rule in `config/compliance_rules.yaml`, asserted in unit tests without
+      any LLM call. **In progress** — the LLM-free `agents/compliance_checker.py`
+      plus `tests/test_compliance_checker.py` now cover the three text-decidable
+      rules (open sensitive ports, IAM wildcards, hardcoded credentials).
+      Remaining: required-tags and encryption-at-rest need per-resource
+      parsing; "unjustified public access" and "least-privilege security
+      groups" stay LLM-only by design (they need judgment a static check
+      can't give).
 - [ ] Human approval gate: an `--approve` flow where the crew stops after
       validation, prints the plan summary, and waits for explicit yes before
       the Executor runs. Auto-apply stays behind a flag, not the default.
@@ -42,5 +48,10 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
+- [x] Validator test matrix (first slice): deterministic `compliance_checker`
+      module and fixture-driven `test_compliance_checker.py` covering open
+      sensitive ports, IAM wildcards, and hardcoded credentials — pass/fail
+      cases plus the private-CIDR and port-range boundary cases, no LLM call.
+      (2026-07-08)
 - [x] CI: run the existing `tests/test_crew.py` plus ruff lint on push and
       pull request. (2026-07-06)
