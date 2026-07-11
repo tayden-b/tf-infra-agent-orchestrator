@@ -249,10 +249,25 @@ cp .env.example .env
 ```bash
 source venv/bin/activate
 python main.py
+# or pass the request directly:
+python main.py "Create a private EC2 instance in a VPC"
 ```
 
-The CLI prompts for your infrastructure request, then the three-agent pipeline
-runs.  Progress is streamed to the terminal via Rich.
+The CLI takes your infrastructure request (as an argument or interactive
+prompt), then the Planner and Validator run.  It stops there and shows you the
+generated Terraform plus the validator's verdict, and applies nothing until you
+confirm.  The Docker MCP server only starts once you approve, so a plan you
+reject never touches HCP Terraform.  A plan the validator rejects is never
+offered for apply at all.
+
+Pass `--auto-apply` to skip the prompt and apply as soon as validation passes —
+off by default, since the approval gate is the safe path:
+
+```bash
+python main.py "Create a private EC2 instance in a VPC" --auto-apply
+```
+
+Progress is streamed to the terminal via Rich.
 
 ### Tests
 
@@ -260,9 +275,11 @@ runs.  Progress is streamed to the terminal via Rich.
 pytest tests/ -v
 ```
 
-All 35 tests are structural — they verify agent wiring, backstory content, and
-tool schemas without making any LLM or API calls.  A dummy OpenAI key is
-injected so `Settings` validation passes.
+Most tests are structural — they verify agent wiring, backstory content, and
+tool schemas without making any LLM or API calls (a dummy OpenAI key is
+injected so `Settings` validation passes).  `test_approval_gate.py` adds unit
+tests for the approval-gate logic (verdict parsing, HCL extraction, the review
+summary), which import no LLM or Docker dependencies at all.
 
 ---
 

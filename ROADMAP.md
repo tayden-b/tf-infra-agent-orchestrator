@@ -16,9 +16,6 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Next up
 
-- [ ] Human approval gate: an `--approve` flow where the crew stops after
-      validation, prints the plan summary, and waits for explicit yes before
-      the Executor runs. Auto-apply stays behind a flag, not the default.
 - [ ] Failure recovery: when the Executor hits a Terraform error, feed the
       error back to the Planner for one bounded retry instead of dying.
       Log both attempts.
@@ -39,6 +36,15 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
+- [x] Human approval gate. The crew now runs Planner → Validator, stops, and
+      shows the operator the generated Terraform plus the validator verdict; it
+      applies nothing until they confirm. Split `run_infrastructure_crew` into
+      `run_plan_and_validate` (no Docker) and `_run_executor` (opens the MCP
+      context only after approval), so a rejected or unapproved plan never
+      starts the container. A validator REJECTED verdict skips execution
+      outright. `--auto-apply` restores one-shot apply behind a flag. Gate
+      logic (verdict parsing, HCL extraction, summary) lives in `approval.py`
+      with `tests/test_approval_gate.py`. (2026-07-11)
 - [x] Validator test matrix: deterministic `compliance_checker` module and
       fixture-driven `test_compliance_checker.py` covering every
       mechanically-decidable rule — open sensitive ports, IAM wildcards,

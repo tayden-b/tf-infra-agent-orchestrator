@@ -10,6 +10,7 @@ that context so the MCP tools stay alive for the duration of the run.
 """
 
 import os
+from typing import Callable, Optional
 
 from crewai import Crew, LLM, Process, Task
 from crewai_tools import MCPServerAdapter
@@ -20,6 +21,7 @@ from agents.executor import create_executor_agent
 from agents.planner import create_planner_agent
 from agents.terraform_cli_tool import TerraformApplyTool, TerraformInitAndPlanTool
 from agents.validator import create_validator_agent
+from approval import format_plan_summary, parse_validation_status
 from config.settings import settings
 
 console = Console()
@@ -99,37 +101,76 @@ def _patch_tool_schemas(tools):
         cls.model_json_schema = classmethod(lambda c, _s=cleaned, **kw: _s)
 
 
-def run_infrastructure_crew(user_request: str, organization: str) -> str:
-    """Run the full Planner → Validator → Executor pipeline.
+def run_plan_and_validate(
+    user_request: str, organization: str, llm: LLM
+) -> tuple[str, str]:
+    """Run just the Planner → Validator pair and return their raw outputs.
 
-    Args:
-        user_request: Natural-language infrastructure request from the user.
-        organization: HCP Terraform organisation name.
+    Neither agent needs MCP tools, so this stays outside the Docker context —
+    we only spin up the MCP server later, and only if the plan is approved.
 
     Returns:
-        The final crew output as a string.
-
-    Raises:
-        ConnectionError: MCP server failed to start (Docker / token issue).
-        ValueError: Bad configuration.
-        Exception: Anything else is re-raised after logging.
+        A (plan_hcl, validation_report) tuple of the two agents' raw text.
     """
-    # ------------------------------------------------------------------
-    # 1. LLM — one instance, shared across all three agents
-    # ------------------------------------------------------------------
-    llm = LLM(model="openai/gpt-4o-mini", temperature=0.1)
-
-    # ------------------------------------------------------------------
-    # 2. Agents that don't need MCP tools (safe to create first)
-    # ------------------------------------------------------------------
     planner = create_planner_agent(llm)
     validator = create_validator_agent(llm, settings.compliance_rules)
 
-    # ------------------------------------------------------------------
-    # 3. Docker-based MCP server params
-    #    Only TFE_TOKEN and TFE_ADDRESS are needed — verified against the
-    #    official hashicorp/terraform-mcp-server source.
-    # ------------------------------------------------------------------
+    task_plan = Task(
+        description=(
+            "Generate Terraform code for the following request.\n\n"
+            f"REQUEST: {user_request}\n\n"
+            "CONTEXT:\n"
+            "- Target cloud: AWS\n"
+            f"- HCP Terraform Organisation: {organization}\n\n"
+            "Generate a complete, valid Terraform HCL configuration."
+        ),
+        expected_output="Complete Terraform HCL code in a ```hcl block.",
+        agent=planner,
+    )
+
+    task_validate = Task(
+        description=(
+            "Review the Terraform code produced by the Planner for "
+            "security and compliance issues.\n\n"
+            "Provide your full assessment using the output format in "
+            "your instructions."
+        ),
+        expected_output=(
+            "Validation report: Status (APPROVED or REJECTED), "
+            "Issues list with severities, and Recommendations."
+        ),
+        agent=validator,
+        context=[task_plan],
+    )
+
+    crew = Crew(
+        agents=[planner, validator],
+        tasks=[task_plan, task_validate],
+        process=Process.sequential,
+        verbose=True,
+    )
+    crew.kickoff()
+
+    plan_hcl = task_plan.output.raw if task_plan.output else ""
+    validation_report = task_validate.output.raw if task_validate.output else ""
+    return plan_hcl, validation_report
+
+
+def _run_executor(
+    user_request: str,
+    organization: str,
+    plan_hcl: str,
+    validation_report: str,
+    llm: LLM,
+) -> str:
+    """Provision the approved plan. Opens the Docker/MCP context to do it.
+
+    The plan and validation report are passed in as text (this crew runs
+    separately from the plan/validate crew), so they go straight into the
+    Executor task description.
+    """
+    # Only TFE_TOKEN and TFE_ADDRESS are needed — verified against the
+    # official hashicorp/terraform-mcp-server source.
     server_params = StdioServerParameters(
         command="docker",
         args=[
@@ -141,11 +182,8 @@ def run_infrastructure_crew(user_request: str, organization: str) -> str:
         env={**os.environ},  # docker CLI itself needs PATH, HOME, etc.
     )
 
-    # ------------------------------------------------------------------
-    # 4. Connect to MCP, create Executor, define tasks, run crew
-    #    Everything here stays inside the context manager so the Docker
-    #    container (and its MCP tools) remains alive until kickoff finishes.
-    # ------------------------------------------------------------------
+    # Everything here stays inside the context manager so the Docker container
+    # (and its MCP tools) remains alive until kickoff finishes.
     console.print("[dim]Connecting to HCP Terraform MCP server...[/dim]")
 
     with MCPServerAdapter(server_params, connect_timeout=60) as mcp_tools:
@@ -179,57 +217,28 @@ def run_infrastructure_crew(user_request: str, organization: str) -> str:
         # Executor is the only agent with tools; must be created here.
         executor = create_executor_agent(llm, all_tools)
 
-        # --- tasks (sequential: each consumes the previous via context) ---
-        task_plan = Task(
-            description=(
-                "Generate Terraform code for the following request.\n\n"
-                f"REQUEST: {user_request}\n\n"
-                "CONTEXT:\n"
-                "- Target cloud: AWS\n"
-                f"- HCP Terraform Organisation: {organization}\n\n"
-                "Generate a complete, valid Terraform HCL configuration."
-            ),
-            expected_output="Complete Terraform HCL code in a ```hcl block.",
-            agent=planner,
-        )
-
-        task_validate = Task(
-            description=(
-                "Review the Terraform code produced by the Planner for "
-                "security and compliance issues.\n\n"
-                "Provide your full assessment using the output format in "
-                "your instructions."
-            ),
-            expected_output=(
-                "Validation report: Status (APPROVED or REJECTED), "
-                "Issues list with severities, and Recommendations."
-            ),
-            agent=validator,
-            context=[task_plan],
-        )
-
         task_execute = Task(
             description=(
-                "Execute the Terraform configuration IF the validator "
-                "approved it.\n\n"
-                f"Organisation: {organization}\n\n"
-                "If REJECTED: explain why and stop.\n"
-                "If APPROVED: follow your workflow to create/find a "
-                "workspace and trigger a run.\n"
-                "Report results using your output format."
+                "A human operator has APPROVED the plan below. Provision it.\n\n"
+                f"Organisation: {organization}\n"
+                f"Original request: {user_request}\n\n"
+                "TERRAFORM TO APPLY:\n"
+                f"{plan_hcl}\n\n"
+                "VALIDATOR REPORT:\n"
+                f"{validation_report}\n\n"
+                "Follow your workflow to create/find a workspace and trigger a "
+                "run. Report results using your output format."
             ),
             expected_output=(
                 "Execution report: workspace name, run ID, status, "
                 "summary, and next steps."
             ),
             agent=executor,
-            context=[task_validate],
         )
 
-        # --- assemble and run ---
         crew = Crew(
-            agents=[planner, validator, executor],
-            tasks=[task_plan, task_validate, task_execute],
+            agents=[executor],
+            tasks=[task_execute],
             process=Process.sequential,
             verbose=True,
         )
@@ -238,3 +247,53 @@ def run_infrastructure_crew(user_request: str, organization: str) -> str:
 
     # Context manager exit — Docker container stops, connection cleaned up.
     return str(result)
+
+
+def run_infrastructure_crew(
+    user_request: str,
+    organization: str,
+    auto_apply: bool = False,
+    approval_callback: Optional[Callable[[str], bool]] = None,
+) -> str:
+    """Run the Planner → Validator → (gate) → Executor pipeline.
+
+    The plan is generated and validated first. Nothing is applied until either
+    the validator approves AND the operator confirms via ``approval_callback``,
+    or ``auto_apply`` is set. A REJECTED plan is never executed regardless.
+
+    Args:
+        user_request: Natural-language infrastructure request from the user.
+        organization: HCP Terraform organisation name.
+        auto_apply: Skip the approval gate and apply as soon as validation
+            passes. Off by default — the gate is the safe path.
+        approval_callback: Called with the plan summary; return True to apply.
+            Required for an apply when ``auto_apply`` is False.
+
+    Returns:
+        The executor's output, or the plan summary plus a note if nothing was
+        applied.
+
+    Raises:
+        ConnectionError: MCP server failed to start (Docker / token issue).
+        ValueError: Bad configuration.
+        Exception: Anything else is re-raised after logging.
+    """
+    llm = LLM(model="openai/gpt-4o-mini", temperature=0.1)
+
+    plan_hcl, validation_report = run_plan_and_validate(
+        user_request, organization, llm
+    )
+    status = parse_validation_status(validation_report)
+    summary = format_plan_summary(plan_hcl, validation_report)
+
+    if status == "REJECTED":
+        return f"{summary}\n\nExecution skipped: the validator rejected this plan."
+
+    if not auto_apply:
+        approved = bool(approval_callback and approval_callback(summary))
+        if not approved:
+            return f"{summary}\n\nExecution skipped: approval was not granted."
+
+    return _run_executor(
+        user_request, organization, plan_hcl, validation_report, llm
+    )
