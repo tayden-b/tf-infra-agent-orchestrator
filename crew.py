@@ -23,8 +23,12 @@ from agents.terraform_cli_tool import TerraformApplyTool, TerraformInitAndPlanTo
 from agents.validator import create_validator_agent
 from approval import format_plan_summary, parse_validation_status
 from config.settings import settings
+from recovery import build_retry_request, execution_failed
 
 console = Console()
+
+# One initial execution plus at most one recovery retry.
+_MAX_EXECUTION_ATTEMPTS = 2
 
 
 # ----------------------------------------------------------------------
@@ -261,6 +265,10 @@ def run_infrastructure_crew(
     the validator approves AND the operator confirms via ``approval_callback``,
     or ``auto_apply`` is set. A REJECTED plan is never executed regardless.
 
+    If the Executor hits a Terraform error, the error is fed back to the
+    Planner for exactly one bounded retry: a corrected plan is generated,
+    re-validated, re-gated, and executed once more. Both attempts are logged.
+
     Args:
         user_request: Natural-language infrastructure request from the user.
         organization: HCP Terraform organisation name.
@@ -280,20 +288,48 @@ def run_infrastructure_crew(
     """
     llm = LLM(model="openai/gpt-4o-mini", temperature=0.1)
 
-    plan_hcl, validation_report = run_plan_and_validate(
-        user_request, organization, llm
-    )
-    status = parse_validation_status(validation_report)
-    summary = format_plan_summary(plan_hcl, validation_report)
+    # Plan request starts as the user's; on a retry it carries the prior error.
+    plan_request = user_request
+    result = ""
 
-    if status == "REJECTED":
-        return f"{summary}\n\nExecution skipped: the validator rejected this plan."
+    for attempt in range(1, _MAX_EXECUTION_ATTEMPTS + 1):
+        plan_hcl, validation_report = run_plan_and_validate(
+            plan_request, organization, llm
+        )
+        status = parse_validation_status(validation_report)
+        summary = format_plan_summary(plan_hcl, validation_report)
 
-    if not auto_apply:
-        approved = bool(approval_callback and approval_callback(summary))
-        if not approved:
-            return f"{summary}\n\nExecution skipped: approval was not granted."
+        # The gate runs on every attempt — a corrected plan must clear
+        # validation and approval again before it is allowed to apply.
+        if status == "REJECTED":
+            return f"{summary}\n\nExecution skipped: the validator rejected this plan."
 
-    return _run_executor(
-        user_request, organization, plan_hcl, validation_report, llm
+        if not auto_apply:
+            approved = bool(approval_callback and approval_callback(summary))
+            if not approved:
+                return f"{summary}\n\nExecution skipped: approval was not granted."
+
+        console.print(
+            f"[dim]Execution attempt {attempt} of "
+            f"{_MAX_EXECUTION_ATTEMPTS}...[/dim]"
+        )
+        result = _run_executor(
+            user_request, organization, plan_hcl, validation_report, llm
+        )
+
+        if not execution_failed(result):
+            return result
+
+        console.print(
+            f"[yellow]Attempt {attempt} hit a Terraform error.[/yellow]"
+        )
+        if attempt < _MAX_EXECUTION_ATTEMPTS:
+            console.print("[dim]Feeding the error back to the Planner for one retry...[/dim]")
+            plan_request = build_retry_request(user_request, plan_hcl, result)
+
+    return (
+        f"{result}\n\n"
+        f"Execution failed after {_MAX_EXECUTION_ATTEMPTS} attempts "
+        "(one bounded retry). The Terraform error persisted — see the attempts "
+        "logged above."
     )
