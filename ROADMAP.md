@@ -16,9 +16,6 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Next up
 
-- [ ] Failure recovery: when the Executor hits a Terraform error, feed the
-      error back to the Planner for one bounded retry instead of dying.
-      Log both attempts.
 - [ ] Teardown task: a destroy path through the same pipeline so demo
       resources never linger in AWS.
 - [ ] Cost step: parse the plan (or use Infracost if it stays simple) and
@@ -36,6 +33,15 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
+- [x] Failure recovery. When the Executor hits a Terraform error, the error is
+      fed back to the Planner for exactly one bounded retry: `run_infrastructure_crew`
+      now loops (initial attempt + one retry), and each attempt regenerates,
+      re-validates, and re-gates before it can apply — a corrected plan never
+      skips the approval gate. Detection and the retry-prompt builder live in a
+      pure, side-effect-free `recovery.py` (`execution_failed`,
+      `build_retry_request`) with `tests/test_recovery.py`; the truncated prior
+      error is replayed to the Planner so it patches the failing config instead
+      of starting over. Both attempts are logged to the console. (2026-07-15)
 - [x] Human approval gate. The crew now runs Planner → Validator, stops, and
       shows the operator the generated Terraform plus the validator verdict; it
       applies nothing until they confirm. Split `run_infrastructure_crew` into
