@@ -4,7 +4,12 @@ These import only ``approval`` — no crewai, MCP, or settings — so they run
 fast and need no env vars or Docker.
 """
 
-from approval import extract_hcl, format_plan_summary, parse_validation_status
+from approval import (
+    extract_hcl,
+    format_plan_summary,
+    format_teardown_summary,
+    parse_validation_status,
+)
 
 
 class TestParseValidationStatus:
@@ -61,3 +66,22 @@ class TestFormatPlanSummary:
         assert "UNKNOWN" in summary
         assert "no HCL" in summary
         assert "no report" in summary
+
+
+class TestFormatTeardownSummary:
+    def test_names_workspace_and_flags_destroy(self):
+        plan = '```hcl\nresource "aws_vpc" "main" {}\n```'
+        summary = format_teardown_summary(plan, "ec2-testing-dev")
+        assert "TEARDOWN" in summary
+        assert "ec2-testing-dev" in summary
+        assert 'resource "aws_vpc" "main" {}' in summary
+
+    def test_no_validator_verdict_in_summary(self):
+        # A teardown does not gate on validation, so no APPROVED/REJECTED line.
+        summary = format_teardown_summary('```hcl\nx\n```', "ws")
+        assert "Validation status" not in summary
+
+    def test_placeholders_when_pieces_missing(self):
+        summary = format_teardown_summary("", "")
+        assert "no workspace named" in summary
+        assert "no HCL" in summary

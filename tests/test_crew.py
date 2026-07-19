@@ -269,6 +269,12 @@ class TestExecutorAgent:
         assert "Destroy" in agent.backstory
         assert "explicitly" in agent.backstory
 
+    def test_backstory_documents_teardown_workflow(self, llm):
+        """Executor must know the destroy tool and the teardown steps."""
+        agent = create_executor_agent(llm, tools=[])
+        assert "terraform_destroy" in agent.backstory
+        assert "TEARDOWN WORKFLOW" in agent.backstory
+
     # --- backstory: hybrid workflow -----------------------------------------
     def test_backstory_documents_variable_set_workflow(self, llm):
         """Executor must know to find and attach the AWS variable set."""
@@ -325,5 +331,18 @@ class TestTerraformCLITools:
         from agents.terraform_cli_tool import TerraformApplyTool
 
         tool = TerraformApplyTool()
+        result = tool._run(confirm="no")
+        assert "cancelled" in result.lower()
+
+    def test_destroy_tool_has_correct_name(self):
+        from agents.terraform_cli_tool import TerraformDestroyTool
+
+        tool = TerraformDestroyTool()
+        assert tool.name == "terraform_destroy"
+
+    def test_destroy_tool_rejects_without_confirmation(self):
+        from agents.terraform_cli_tool import TerraformDestroyTool
+
+        tool = TerraformDestroyTool()
         result = tool._run(confirm="no")
         assert "cancelled" in result.lower()
