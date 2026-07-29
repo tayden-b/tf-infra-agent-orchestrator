@@ -58,3 +58,22 @@ def format_plan_summary(plan_output: str, validation_report: str) -> str:
         "Validator report:\n"
         f"{report}"
     )
+
+
+def format_teardown_summary(plan_output: str, workspace: str) -> str:
+    """Build the plain-text summary an operator reviews before a teardown.
+
+    A teardown regenerates the same config only so Terraform can init against
+    the workspace; there is no validator verdict to gate on (removing
+    resources can't introduce risk). The summary names the workspace whose
+    state will be destroyed and echoes the config, so the operator confirms
+    they are tearing down the right thing.
+    """
+    hcl = extract_hcl(plan_output) or "(planner produced no HCL)"
+    workspace = (workspace or "").strip() or "(no workspace named)"
+    return (
+        "TEARDOWN — this destroys the resources in the workspace state.\n\n"
+        f"Workspace: {workspace}\n\n"
+        "Config Terraform will destroy:\n"
+        f"{hcl}"
+    )

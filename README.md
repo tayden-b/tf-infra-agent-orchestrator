@@ -267,6 +267,15 @@ off by default, since the approval gate is the safe path:
 python main.py "Create a private EC2 instance in a VPC" --auto-apply
 ```
 
+To tear down what you provisioned so demo resources don't linger, pass
+`--destroy` with the workspace name.  The same request regenerates the config,
+then the run goes through the same approval gate — you confirm before anything
+is destroyed:
+
+```bash
+python main.py "Create a private EC2 instance in a VPC" --destroy ec2-testing-dev
+```
+
 Progress is streamed to the terminal via Rich.
 
 ### Tests

@@ -16,8 +16,6 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Next up
 
-- [ ] Teardown task: a destroy path through the same pipeline so demo
-      resources never linger in AWS.
 - [ ] Cost step: parse the plan (or use Infracost if it stays simple) and
       surface estimated monthly cost in the validation summary, so approval
       is informed.
@@ -33,6 +31,18 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
+- [x] Teardown path. A `--destroy <workspace>` mode runs through the same
+      machinery: `run_teardown_crew` reuses the Planner to regenerate the
+      config (Terraform needs it on disk to init against the workspace), goes
+      through the same approval gate, then hands the Executor a
+      `TerraformDestroyTool` instead of apply — so the demo resources it
+      provisioned can be removed without leaving them in AWS. A teardown
+      does not gate on the validator verdict (removing resources can't
+      introduce risk) and there's no retry loop; a failed destroy is surfaced
+      for the operator. New `format_teardown_summary` gate helper, destroy
+      tool, executor teardown workflow, and tests. Remaining for a follow-up:
+      let teardown skip the Planner and destroy straight from the workspace's
+      last-applied config in HCP. (2026-07-19)
 - [x] Failure recovery. When the Executor hits a Terraform error, the error is
       fed back to the Planner for exactly one bounded retry: `run_infrastructure_crew`
       now loops (initial attempt + one retry), and each attempt regenerates,

@@ -166,3 +166,45 @@ class TerraformApplyTool(BaseTool):
             out += f"\n--- STDERR ---\n{result.stderr}"
         out += f"\n--- EXIT CODE: {result.returncode} ---"
         return out
+
+
+# ---------------------------------------------------------------------------
+# Tool 3 — destroy (teardown)
+# ---------------------------------------------------------------------------
+class _DestroyInput(BaseModel):
+    confirm: str = Field(
+        ...,
+        description=(
+            "Must be exactly 'yes' to proceed.  This DESTROYS the resources "
+            "tracked in the workspace state — it is irreversible."
+        ),
+    )
+
+
+class TerraformDestroyTool(BaseTool):
+    name: str = "terraform_destroy"
+    description: str = (
+        "Run 'terraform destroy' in the working directory set up by "
+        "terraform_init_and_plan, tearing down everything in the workspace "
+        "state.  Call this only on an explicit teardown request, after init "
+        "has pointed the directory at the workspace.  Runs remotely in HCP "
+        "Terraform using the workspace's variable set."
+    )
+    args_schema: type[BaseModel] = _DestroyInput
+
+    def _run(self, confirm: str) -> str:
+        if confirm.strip().lower() != "yes":
+            return "Destroy cancelled — confirm was not 'yes'."
+        if not _TF_WORK_DIR.exists():
+            return "ERROR: working directory missing. Run terraform_init_and_plan first."
+
+        env = {**os.environ, "TFE_TOKEN": os.environ.get("TFE_TOKEN", "")}
+        result = subprocess.run(
+            ["terraform", "destroy", "-auto-approve", "-no-color", "-input=false"],
+            capture_output=True, text=True, cwd=str(_TF_WORK_DIR), env=env,
+        )
+        out = result.stdout
+        if result.stderr:
+            out += f"\n--- STDERR ---\n{result.stderr}"
+        out += f"\n--- EXIT CODE: {result.returncode} ---"
+        return out

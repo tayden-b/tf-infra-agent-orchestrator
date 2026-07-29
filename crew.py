@@ -19,9 +19,17 @@ from rich.console import Console
 
 from agents.executor import create_executor_agent
 from agents.planner import create_planner_agent
-from agents.terraform_cli_tool import TerraformApplyTool, TerraformInitAndPlanTool
+from agents.terraform_cli_tool import (
+    TerraformApplyTool,
+    TerraformDestroyTool,
+    TerraformInitAndPlanTool,
+)
 from agents.validator import create_validator_agent
-from approval import format_plan_summary, parse_validation_status
+from approval import (
+    format_plan_summary,
+    format_teardown_summary,
+    parse_validation_status,
+)
 from config.settings import settings
 from recovery import build_retry_request, execution_failed
 
@@ -166,12 +174,15 @@ def _run_executor(
     plan_hcl: str,
     validation_report: str,
     llm: LLM,
+    destroy: bool = False,
 ) -> str:
-    """Provision the approved plan. Opens the Docker/MCP context to do it.
+    """Provision (or tear down) the approved plan via the Docker/MCP context.
 
     The plan and validation report are passed in as text (this crew runs
     separately from the plan/validate crew), so they go straight into the
-    Executor task description.
+    Executor task description. When ``destroy`` is set, the executor is given
+    the destroy tool and told to init against the existing workspace and
+    remove its resources instead of applying.
     """
     # Only TFE_TOKEN and TFE_ADDRESS are needed — verified against the
     # official hashicorp/terraform-mcp-server source.
@@ -209,8 +220,10 @@ def _run_executor(
         mcp_executor_tools = [t for t in mcp_tools if t.name in _NEEDED_MCP_TOOLS]
         _patch_tool_schemas(mcp_executor_tools)   # fix schemas before OpenAI sees them
 
-        # CLI tools handle the actual terraform lifecycle (init → plan → apply).
-        cli_tools = [TerraformInitAndPlanTool(), TerraformApplyTool()]
+        # CLI tools handle the actual terraform lifecycle. Teardown swaps the
+        # apply tool for destroy so the executor can only remove, never apply.
+        cli_tools = [TerraformInitAndPlanTool()]
+        cli_tools.append(TerraformDestroyTool() if destroy else TerraformApplyTool())
 
         all_tools = mcp_executor_tools + cli_tools
         console.print(
@@ -221,8 +234,21 @@ def _run_executor(
         # Executor is the only agent with tools; must be created here.
         executor = create_executor_agent(llm, all_tools)
 
-        task_execute = Task(
-            description=(
+        if destroy:
+            task_description = (
+                "A human operator has APPROVED a TEARDOWN. Destroy the "
+                "resources this config provisioned — do not apply anything.\n\n"
+                f"Organisation: {organization}\n"
+                f"Original request: {user_request}\n\n"
+                "TERRAFORM CONFIG (matches what is deployed):\n"
+                f"{plan_hcl}\n\n"
+                "Find the existing workspace for this request, attach the AWS "
+                "variable set if needed, run terraform_init_and_plan to point "
+                "the directory at that workspace, then call terraform_destroy "
+                "with confirm='yes'. Report results using your output format."
+            )
+        else:
+            task_description = (
                 "A human operator has APPROVED the plan below. Provision it.\n\n"
                 f"Organisation: {organization}\n"
                 f"Original request: {user_request}\n\n"
@@ -232,7 +258,10 @@ def _run_executor(
                 f"{validation_report}\n\n"
                 "Follow your workflow to create/find a workspace and trigger a "
                 "run. Report results using your output format."
-            ),
+            )
+
+        task_execute = Task(
+            description=task_description,
             expected_output=(
                 "Execution report: workspace name, run ID, status, "
                 "summary, and next steps."
@@ -332,4 +361,43 @@ def run_infrastructure_crew(
         f"Execution failed after {_MAX_EXECUTION_ATTEMPTS} attempts "
         "(one bounded retry). The Terraform error persisted — see the attempts "
         "logged above."
+    )
+
+
+def run_teardown_crew(
+    user_request: str,
+    organization: str,
+    workspace: str,
+    auto_approve: bool = False,
+    approval_callback: Optional[Callable[[str], bool]] = None,
+) -> str:
+    """Tear down what a request provisioned, so demo resources don't linger.
+
+    Reuses the same Planner to regenerate the config (Terraform needs it on
+    disk to init against the workspace), then routes through the same approval
+    gate and Executor as a provision — but the Executor gets the destroy tool
+    instead of apply. Unlike a provision, the validator verdict does not gate
+    a teardown: removing resources can't introduce risk. There is no retry
+    loop — a failed destroy is surfaced for the operator to handle.
+
+    ``workspace`` is the workspace to destroy; ``auto_approve`` skips the gate
+    (off by default); ``approval_callback`` receives the teardown summary and
+    returns True to destroy. Returns the executor's output, or the summary
+    plus a note if nothing was destroyed.
+    """
+    llm = LLM(model="openai/gpt-4o-mini", temperature=0.1)
+
+    plan_hcl, validation_report = run_plan_and_validate(
+        user_request, organization, llm
+    )
+    summary = format_teardown_summary(plan_hcl, workspace)
+
+    if not auto_approve:
+        approved = bool(approval_callback and approval_callback(summary))
+        if not approved:
+            return f"{summary}\n\nTeardown skipped: approval was not granted."
+
+    console.print("[dim]Tearing down — running terraform destroy...[/dim]")
+    return _run_executor(
+        user_request, organization, plan_hcl, validation_report, llm, destroy=True
     )

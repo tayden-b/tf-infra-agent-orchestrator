@@ -15,7 +15,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
 from config.settings import settings  # validates env vars — fails fast here
-from crew import run_infrastructure_crew
+from crew import run_infrastructure_crew, run_teardown_crew
 
 console = Console()
 
@@ -41,6 +41,17 @@ def _parse_args():
             "prompt. Off by default — the approval gate is the safe path."
         ),
     )
+    parser.add_argument(
+        "--destroy",
+        nargs="?",
+        const="",
+        metavar="WORKSPACE",
+        help=(
+            "Tear down instead of provision. Pass the workspace to destroy "
+            "(prompted for if the name is omitted). The request describes what "
+            "was deployed so the config can be regenerated for the destroy."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -51,6 +62,16 @@ def _confirm_apply(summary: str) -> bool:
     )
     return Confirm.ask(
         "[bold yellow]Apply this plan?[/bold yellow]", default=False
+    )
+
+
+def _confirm_teardown(summary: str) -> bool:
+    """Show the teardown summary and ask the operator whether to destroy."""
+    console.print(
+        Panel(summary, title="Teardown — review before destroy", border_style="red")
+    )
+    return Confirm.ask(
+        "[bold red]Destroy these resources?[/bold red]", default=False
     )
 
 
@@ -86,19 +107,33 @@ def main():
         )
     )
 
-    if args.auto_apply:
+    teardown = args.destroy is not None
+    if teardown and not args.destroy.strip():
+        args.destroy = Prompt.ask(
+            "[bold red]Which workspace should I tear down?[/bold red]"
+        )
+
+    if args.auto_apply and not teardown:
         console.print(
             "[yellow]--auto-apply set: applying without an approval prompt.[/yellow]"
         )
 
     # --- run the crew -----------------------------------------------------
     try:
-        result = run_infrastructure_crew(
-            user_request=user_request,
-            organization=settings.hcp_org,
-            auto_apply=args.auto_apply,
-            approval_callback=_confirm_apply,
-        )
+        if teardown:
+            result = run_teardown_crew(
+                user_request=user_request,
+                organization=settings.hcp_org,
+                workspace=args.destroy.strip(),
+                approval_callback=_confirm_teardown,
+            )
+        else:
+            result = run_infrastructure_crew(
+                user_request=user_request,
+                organization=settings.hcp_org,
+                auto_apply=args.auto_apply,
+                approval_callback=_confirm_apply,
+            )
 
         console.print("\n[bold green]✓ Completed[/bold green]")
         console.print(Panel(result, title="Result"))
