@@ -255,10 +255,16 @@ python main.py "Create a private EC2 instance in a VPC"
 
 The CLI takes your infrastructure request (as an argument or interactive
 prompt), then the Planner and Validator run.  It stops there and shows you the
-generated Terraform plus the validator's verdict, and applies nothing until you
-confirm.  The Docker MCP server only starts once you approve, so a plan you
-reject never touches HCP Terraform.  A plan the validator rejects is never
-offered for apply at all.
+generated Terraform, the validator's verdict, and a rough monthly cost estimate,
+and applies nothing until you confirm.  The Docker MCP server only starts once
+you approve, so a plan you reject never touches HCP Terraform.  A plan the
+validator rejects is never offered for apply at all.
+
+The cost estimate comes from a static us-east-1 on-demand price table in
+`cost.py` — no Infracost binary, no API key, no `terraform plan`, none of which
+exist at the point the gate runs.  It is there to answer "is this $8/month or
+$800/month?", not to be an invoice.  Resources it can't price (S3 and anything
+usage-based) are listed and left out of the total rather than counted as zero.
 
 Pass `--auto-apply` to skip the prompt and apply as soon as validation passes —
 off by default, since the approval gate is the safe path:
@@ -286,9 +292,10 @@ pytest tests/ -v
 
 Most tests are structural — they verify agent wiring, backstory content, and
 tool schemas without making any LLM or API calls (a dummy OpenAI key is
-injected so `Settings` validation passes).  `test_approval_gate.py` adds unit
-tests for the approval-gate logic (verdict parsing, HCL extraction, the review
-summary), which import no LLM or Docker dependencies at all.
+injected so `Settings` validation passes).  `test_approval_gate.py` and
+`test_cost.py` add unit tests for the approval-gate logic (verdict parsing, HCL
+extraction, the review summary) and the cost estimator, which import no LLM or
+Docker dependencies at all.
 
 ---
 
