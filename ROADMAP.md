@@ -16,14 +16,11 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Next up
 
-- [ ] Cost step: parse the plan (or use Infracost if it stays simple) and
-      surface estimated monthly cost in the validation summary, so approval
-      is informed.
+- [ ] A terminal recording (asciinema or GIF) of a full request → plan →
+      approve → apply run in the README.
 
 ## Later
 
-- [ ] A terminal recording (asciinema or GIF) of a full request → plan →
-      approve → apply run in the README.
 - [ ] Second resource pattern beyond EC2/VPC (e.g. S3 + CloudFront static
       site) to prove the planner generalizes.
 - [ ] Policy-as-code integration: evaluate the Validator's rules via OPA or
@@ -31,6 +28,21 @@ which is a much stronger story than "agents that generate HCL."
 
 ## Done
 
+- [x] Cost step. The approval summary now carries an estimated monthly cost
+      above the config, so the operator sees the price before they confirm.
+      A pure `cost.py` (no crewai/MCP/settings, same shape as `approval` and
+      `recovery`) walks the generated HCL and prices each resource from a
+      static us-east-1 on-demand table: EC2 by instance type, RDS by class
+      plus allocated storage, EBS by type and size, flat-rate NAT gateway /
+      EIP / ALB, and a free list for networking and IAM scaffolding. A
+      literal `count = N` multiplies the line item. Anything it can't price
+      is listed and excluded from the total rather than counted as zero, so
+      the number is never quietly wrong. `tests/test_cost.py` asserts the
+      numbers against fixture HCL with no LLM call. Infracost was the other
+      option, but it needs a binary, an API key, and a real `terraform plan`
+      — none of which exist at the point the gate runs. Remaining for a
+      follow-up: regions beyond us-east-1, `for_each`, and reserved/spot
+      pricing. (2026-08-04)
 - [x] Teardown path. A `--destroy <workspace>` mode runs through the same
       machinery: `run_teardown_crew` reuses the Planner to regenerate the
       config (Terraform needs it on disk to init against the workspace), goes

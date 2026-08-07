@@ -61,6 +61,12 @@ class TestFormatPlanSummary:
         assert 'resource "aws_vpc" "main" {}' in summary
         assert "No blocking issues." in summary
 
+    def test_includes_the_cost_estimate(self):
+        plan = '```hcl\nresource "aws_instance" "web" {\n  instance_type = "t3.micro"\n}\n```'
+        summary = format_plan_summary(plan, "Status: APPROVED")
+        assert "Estimated monthly cost" in summary
+        assert "aws_instance.web (t3.micro)" in summary
+
     def test_placeholders_when_pieces_missing(self):
         summary = format_plan_summary("", "")
         assert "UNKNOWN" in summary
