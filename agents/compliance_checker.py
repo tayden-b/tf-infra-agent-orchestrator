@@ -11,7 +11,7 @@ Covered here (the rules a static reader can decide from the text alone):
   - No open ingress on sensitive ports  (CRITICAL)
   - Minimal IAM permissions / no wildcards  (HIGH)
   - No hardcoded credentials  (CRITICAL)
-  - Required tags on every resource  (MEDIUM)
+  - Required tags on every taggable resource  (MEDIUM)
   - Encryption at rest for EBS and RDS  (HIGH)
 
 Left to the LLM by design (they need judgment this can't provide):
@@ -55,6 +55,33 @@ _SECRET_ASSIGN = re.compile(
 
 _RESOURCE_HEADER = re.compile(r'resource\s+"([^"]+)"\s+"[^"]+"\s*\{')
 _TAGS_BLOCK = re.compile(r"tags\s*=\s*\{([^{}]*)\}", re.DOTALL)
+
+# Resource types with no `tags` argument at all — association, attachment, and
+# sub-configuration resources. Requiring tags on these would flag a config for
+# omitting something Terraform would reject. The S3/CloudFront/Route53 entries
+# are what a static site is mostly made of, so without this the second pattern
+# reads as a wall of tag findings.
+_UNTAGGABLE = {
+    "aws_route",
+    "aws_route_table_association",
+    "aws_security_group_rule",
+    "aws_volume_attachment",
+    "aws_iam_role_policy",
+    "aws_iam_role_policy_attachment",
+    "aws_iam_policy_attachment",
+    "aws_s3_bucket_policy",
+    "aws_s3_bucket_public_access_block",
+    "aws_s3_bucket_ownership_controls",
+    "aws_s3_bucket_versioning",
+    "aws_s3_bucket_website_configuration",
+    "aws_s3_bucket_server_side_encryption_configuration",
+    "aws_cloudfront_origin_access_control",
+    "aws_cloudfront_origin_access_identity",
+    "aws_cloudfront_cache_policy",
+    "aws_cloudfront_response_headers_policy",
+    "aws_acm_certificate_validation",
+    "aws_route53_record",
+}
 
 # resource type -> the attribute that must be present for encryption at rest
 _ENCRYPTION_ATTR = {
@@ -142,12 +169,15 @@ def check_hardcoded_credentials(hcl: str, rules: dict) -> list[Finding]:
 def check_required_tags(hcl: str, rules: dict) -> list[Finding]:
     """Flag any resource whose tags block omits a required tag.
 
-    Per the validator's policy, missing required tags is a MEDIUM finding —
-    below the rejection threshold, so it warns rather than blocks.
+    Resource types that don't accept tags are skipped. Per the validator's
+    policy, missing required tags is a MEDIUM finding — below the rejection
+    threshold, so it warns rather than blocks.
     """
     required = rules.get("required_tags", [])
     findings: list[Finding] = []
-    for _rtype, body in _resource_blocks(hcl):
+    for rtype, body in _resource_blocks(hcl):
+        if rtype in _UNTAGGABLE:
+            continue
         tags_match = _TAGS_BLOCK.search(body)
         tags_text = tags_match.group(1) if tags_match else ""
         missing = [

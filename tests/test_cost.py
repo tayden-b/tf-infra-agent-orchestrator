@@ -4,7 +4,13 @@ Imports only ``cost`` — no crewai, MCP, settings, or network — so the number
 are asserted against HCL text with nothing installed and no API key.
 """
 
+from pathlib import Path
+
+import pytest
+
 from cost import HOURS_PER_MONTH, estimate, format_cost_estimate, total
+
+STATIC_SITE = (Path(__file__).parent / "fixtures" / "static_site.tf").read_text()
 
 EC2 = '''
 resource "aws_instance" "web" {
@@ -67,7 +73,7 @@ class TestEstimate:
         assert items[0].monthly_usd == 0.017 * HOURS_PER_MONTH + 20 * 0.115
 
     def test_unrecognised_resource_is_usage_based(self):
-        items = estimate('resource "aws_s3_bucket" "assets" { bucket = "b" }')
+        items = estimate('resource "aws_mq_broker" "q" { broker_name = "b" }')
         assert items[0].detail == "usage-based"
         assert items[0].monthly_usd is None
 
@@ -86,6 +92,43 @@ class TestEstimate:
 
     def test_empty_config_has_no_items(self):
         assert estimate("") == []
+
+
+class TestStaticSitePattern:
+    """The second resource pattern: S3 + CloudFront instead of EC2 + VPC."""
+
+    def test_hosted_zone_is_flat_monthly(self):
+        items = estimate('resource "aws_route53_zone" "z" { name = "example.com" }')
+        assert items[0].monthly_usd == 0.50
+
+    @pytest.mark.parametrize(
+        "rtype",
+        [
+            "aws_s3_bucket_policy",
+            "aws_s3_bucket_public_access_block",
+            "aws_cloudfront_origin_access_control",
+            "aws_acm_certificate",
+            "aws_route53_record",
+        ],
+    )
+    def test_static_site_scaffolding_is_free(self, rtype):
+        assert estimate(f'resource "{rtype}" "r" {{}}')[0].monthly_usd == 0.0
+
+    def test_bucket_and_distribution_name_the_usage_that_bills(self):
+        items = {i.address: i for i in estimate(STATIC_SITE)}
+        bucket = items["aws_s3_bucket.site"]
+        cdn = items["aws_cloudfront_distribution.site"]
+        assert bucket.monthly_usd is None
+        assert cdn.monthly_usd is None
+        assert "storage" in bucket.detail
+        assert "transfer" in cdn.detail
+
+    def test_only_the_hosted_zone_lands_in_the_total(self):
+        assert total(estimate(STATIC_SITE)) == 0.50
+
+    def test_summary_names_the_two_it_could_not_price(self):
+        out = format_cost_estimate(STATIC_SITE)
+        assert "Not in the total: aws_s3_bucket.site, aws_cloudfront_distribution.site" in out
 
 
 class TestTotal:

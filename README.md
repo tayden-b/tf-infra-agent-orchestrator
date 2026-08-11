@@ -297,6 +297,13 @@ injected so `Settings` validation passes).  `test_approval_gate.py` and
 extraction, the review summary) and the cost estimator, which import no LLM or
 Docker dependencies at all.
 
+`tests/fixtures/static_site.tf` is a second resource pattern — an S3 +
+CloudFront static site rather than the EC2/VPC shape everything else assumes.
+The cost estimator and the deterministic compliance checker both run against
+it, which is how I found that the tag check was demanding tags on resource
+types that don't accept any.  Proving the *Planner* generalizes still needs a
+live run; this only proves the checks around it do.
+
 ---
 
 ## Environment variables
