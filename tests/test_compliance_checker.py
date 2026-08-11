@@ -7,6 +7,7 @@ runs the same checks against the real YAML loaded from disk.
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,8 @@ from agents.compliance_checker import (  # noqa: E402
     is_rejected,
 )
 from config.settings import Settings  # noqa: E402
+
+STATIC_SITE = (Path(__file__).parent / "fixtures" / "static_site.tf").read_text()
 
 
 @pytest.fixture
@@ -187,6 +190,54 @@ class TestEncryptionAtRest:
 
     def test_non_storage_resource_is_ignored(self, rules):
         assert check_encryption_at_rest(_resource("aws_instance"), rules) == []
+
+
+# ---------------------------------------------------------------------------
+# Second resource pattern: S3 + CloudFront static site
+# ---------------------------------------------------------------------------
+class TestStaticSitePattern:
+    @pytest.mark.parametrize(
+        "rtype",
+        [
+            "aws_s3_bucket_policy",
+            "aws_s3_bucket_public_access_block",
+            "aws_cloudfront_origin_access_control",
+            "aws_route53_record",
+            "aws_route_table_association",
+        ],
+    )
+    def test_untaggable_resource_is_not_flagged(self, rules, rtype):
+        # these types have no tags argument, so demanding tags is a false positive
+        assert check_required_tags(_resource(rtype), rules) == []
+
+    @pytest.mark.parametrize(
+        "rtype", ["aws_s3_bucket", "aws_cloudfront_distribution", "aws_route53_zone"]
+    )
+    def test_taggable_resource_in_the_pattern_is_still_flagged(self, rules, rtype):
+        assert len(check_required_tags(_resource(rtype), rules)) == 1
+
+    def test_the_static_site_fixture_is_clean(self, rules):
+        assert check_hcl(STATIC_SITE, rules) == []
+
+    def test_the_static_site_fixture_is_clean_against_the_real_yaml(self):
+        real = Settings().compliance_rules
+        findings = check_hcl(STATIC_SITE, real)
+        assert findings == []
+        assert is_rejected(findings, real) is False
+
+    def test_a_public_bucket_policy_still_trips_the_iam_wildcard_rule(self, rules):
+        policy = """
+        resource "aws_s3_bucket_policy" "site" {
+          policy = jsonencode({
+            Statement = [{
+              Effect    = "Allow"
+              Principal = "*"
+              Action    = ["*"]
+            }]
+          })
+        }
+        """
+        assert len(check_iam_wildcards(policy, rules)) == 1
 
 
 # ---------------------------------------------------------------------------

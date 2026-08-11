@@ -50,7 +50,10 @@ _RDS_GB_MONTH = 0.115
 # Resources billed at a flat hourly rate regardless of configuration.
 _FLAT_HOURLY = {"aws_nat_gateway": 0.045, "aws_eip": 0.005, "aws_lb": 0.0225}
 
-# Networking/IAM scaffolding that costs nothing to exist.
+# Resources billed a flat amount per month regardless of configuration.
+_FLAT_MONTHLY = {"aws_route53_zone": 0.50}
+
+# Networking/IAM/CDN scaffolding that costs nothing to exist.
 _FREE_TYPES = {
     "aws_vpc",
     "aws_subnet",
@@ -67,6 +70,27 @@ _FREE_TYPES = {
     "aws_iam_instance_profile",
     "aws_db_subnet_group",
     "aws_volume_attachment",
+    "aws_acm_certificate",
+    "aws_acm_certificate_validation",
+    "aws_route53_record",
+    "aws_s3_bucket_policy",
+    "aws_s3_bucket_public_access_block",
+    "aws_s3_bucket_ownership_controls",
+    "aws_s3_bucket_versioning",
+    "aws_s3_bucket_website_configuration",
+    "aws_s3_bucket_server_side_encryption_configuration",
+    "aws_cloudfront_origin_access_control",
+    "aws_cloudfront_origin_access_identity",
+    "aws_cloudfront_cache_policy",
+    "aws_cloudfront_response_headers_policy",
+}
+
+# Priced entirely by usage, so the config text can't produce a number. Named
+# individually because on a static site these two carry the whole bill and
+# "usage-based" alone doesn't say which usage.
+_USAGE_DETAIL = {
+    "aws_s3_bucket": "storage + requests, usage-based",
+    "aws_cloudfront_distribution": "transfer + requests, usage-based",
 }
 
 _RESOURCE_HEADER = re.compile(r'resource\s+"([^"]+)"\s+"([^"]+)"\s*\{')
@@ -117,6 +141,9 @@ def _price_one(rtype: str, body: str) -> tuple[str, float | None]:
     if rtype in _FLAT_HOURLY:
         return "hourly", _FLAT_HOURLY[rtype] * HOURS_PER_MONTH
 
+    if rtype in _FLAT_MONTHLY:
+        return "flat monthly", _FLAT_MONTHLY[rtype]
+
     if rtype == "aws_instance":
         match = _INSTANCE_TYPE.search(body)
         size = match.group(1) if match else "unspecified"
@@ -143,7 +170,7 @@ def _price_one(rtype: str, body: str) -> tuple[str, float | None]:
             return detail, None
         return detail, rate * HOURS_PER_MONTH + gb * _RDS_GB_MONTH
 
-    return "usage-based", None
+    return _USAGE_DETAIL.get(rtype, "usage-based"), None
 
 
 def estimate(hcl: str) -> list[LineItem]:
